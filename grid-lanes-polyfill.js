@@ -139,19 +139,18 @@ function tokenizeTemplate(template) {
 }
 
 /**
- * Calculate lane sizes from grid-template-columns/rows
+ * Parse grid-template-columns/rows into lane definitions.
+ *
+ * Returns an array of `{ min, max, size, autoFit }`, or null when there is no
+ * template to parse. `autoFit` marks lanes produced by a `repeat(auto-fit, ...)`
+ * so empty ones can be collapsed after placement, as CSS Grid does.
  */
-function calculateLaneSizes(template, containerSize, gap, fontSize, rootFontSize) {
+function calculateLanes(template, containerSize, gap, fontSize, rootFontSize) {
   if (!template || template === "none" || template === "auto") {
     return null;
   }
 
-  const availableSpace = containerSize;
-  let lanes = [];
-  let totalFr = 0;
-  let fixedSpace = 0;
-
-  // Parse the template
+  const lanes = [];
   const tokens = tokenizeTemplate(template);
 
   for (const token of tokens) {
@@ -160,8 +159,9 @@ function calculateLaneSizes(template, containerSize, gap, fontSize, rootFontSize
     if (repeatInfo) {
       const { count, pattern } = repeatInfo;
       const patternTokens = tokenizeTemplate(pattern);
+      const autoFit = count === "auto-fit";
 
-      if (count === "auto-fill" || count === "auto-fit") {
+      if (count === "auto-fill" || autoFit) {
         // Calculate how many repetitions fit
         let minSize = 0;
 
@@ -189,7 +189,7 @@ function calculateLaneSizes(template, containerSize, gap, fontSize, rootFontSize
         const gapCount = patternCount - 1;
         const minPatternSize = minSize + gapCount * gap;
 
-        let reps = Math.max(1, Math.floor((availableSpace + gap) / (minPatternSize + gap)));
+        let reps = Math.max(1, Math.floor((containerSize + gap) / (minPatternSize + gap)));
 
         // Expand pattern
         for (let i = 0; i < reps; i++) {
@@ -205,20 +205,14 @@ function calculateLaneSizes(template, containerSize, gap, fontSize, rootFontSize
                 min: minVal || 0,
                 max: maxVal,
                 size: 0,
+                autoFit,
               });
-
-              fixedSpace += minVal || 0;
-              if (typeof maxVal === "object" && maxVal.fr) {
-                totalFr += maxVal.fr;
-              }
             } else if (pt.endsWith("fr")) {
               const fr = parseFloat(pt);
-              lanes.push({ min: 0, max: { fr }, size: 0 });
-              totalFr += fr;
+              lanes.push({ min: 0, max: { fr }, size: 0, autoFit });
             } else {
               const size = parseLengthToPixels(pt, containerSize, fontSize, rootFontSize) || 0;
-              lanes.push({ min: size, max: size, size });
-              fixedSpace += size;
+              lanes.push({ min: size, max: size, size, autoFit });
             }
           }
         }
@@ -230,11 +224,9 @@ function calculateLaneSizes(template, containerSize, gap, fontSize, rootFontSize
             const size = parseLengthToPixels(pt, containerSize, fontSize, rootFontSize);
             if (pt.endsWith("fr")) {
               const fr = parseFloat(pt);
-              lanes.push({ min: 0, max: { fr }, size: 0 });
-              totalFr += fr;
+              lanes.push({ min: 0, max: { fr }, size: 0, autoFit: false });
             } else if (size !== null) {
-              lanes.push({ min: size, max: size, size });
-              fixedSpace += size;
+              lanes.push({ min: size, max: size, size, autoFit: false });
             }
           }
         }
@@ -250,44 +242,78 @@ function calculateLaneSizes(template, containerSize, gap, fontSize, rootFontSize
         ? { fr: parseFloat(minmax.max) }
         : parseLengthToPixels(minmax.max, containerSize, fontSize, rootFontSize);
 
-      lanes.push({ min: minVal || 0, max: maxVal, size: 0 });
-      fixedSpace += minVal || 0;
-      if (typeof maxVal === "object" && maxVal.fr) {
-        totalFr += maxVal.fr;
-      }
+      lanes.push({ min: minVal || 0, max: maxVal, size: 0, autoFit: false });
       continue;
     }
 
     // Handle fr units
     if (token.endsWith("fr")) {
       const fr = parseFloat(token);
-      lanes.push({ min: 0, max: { fr }, size: 0 });
-      totalFr += fr;
+      lanes.push({ min: 0, max: { fr }, size: 0, autoFit: false });
       continue;
     }
 
     // Handle fixed sizes
     const size = parseLengthToPixels(token, containerSize, fontSize, rootFontSize);
     if (size !== null) {
-      lanes.push({ min: size, max: size, size });
-      fixedSpace += size;
+      lanes.push({ min: size, max: size, size, autoFit: false });
     }
   }
 
-  // Calculate final sizes
+  sizeLanes(lanes, containerSize, gap);
+  return lanes;
+}
+
+/**
+ * Distribute the container's free space over the lane definitions, writing the
+ * resolved size onto each lane's `size`.
+ */
+function sizeLanes(lanes, availableSpace, gap) {
+  let totalFr = 0;
+  let fixedSpace = 0;
+
+  for (const lane of lanes) {
+    fixedSpace += lane.min || 0;
+    if (typeof lane.max === "object" && lane.max.fr) {
+      totalFr += lane.max.fr;
+    }
+  }
+
   const totalGaps = Math.max(0, lanes.length - 1) * gap;
   const flexSpace = Math.max(0, availableSpace - fixedSpace - totalGaps);
   const frUnit = totalFr > 0 ? flexSpace / totalFr : 0;
 
-    for (const lane of lanes) {
-      if (typeof lane.max === "object" && lane.max.fr) {
-        lane.size = lane.min + (frUnit * lane.max.fr);
-      } else {
-        lane.size = lane.min;
-      }
+  for (const lane of lanes) {
+    if (typeof lane.max === "object" && lane.max.fr) {
+      lane.size = lane.min + frUnit * lane.max.fr;
+    } else {
+      lane.size = lane.min;
     }
+  }
+}
 
-  return lanes.map((l) => l.size);
+/**
+ * Collapse lanes from an `auto-fit` repeat that received no items.
+ *
+ * Returns the kept lane definitions plus a map from each original lane index to
+ * its new index (`-1` for a collapsed lane), so explicit placements made
+ * against the full template can be resolved again. Only lanes from `auto-fit`
+ * are collapsible; fixed and `auto-fill` lanes stay even when empty.
+ */
+function collapseEmptyAutoFitLanes(lanes, usedLanes) {
+  const kept = [];
+  const laneMap = [];
+
+  for (let i = 0; i < lanes.length; i++) {
+    if (lanes[i].autoFit && !usedLanes.has(i)) {
+      laneMap.push(-1);
+      continue;
+    }
+    laneMap.push(kept.length);
+    kept.push(lanes[i]);
+  }
+
+  return { lanes: kept, laneMap };
 }
 
 // ============================================================================
@@ -609,27 +635,28 @@ class GridLanesLayout {
 
     this.isVertical = hasColumns || !hasRows;
 
-    // Calculate lane sizes
-    if (this.isVertical) {
-      this.lanes = calculateLaneSizes(
-        styles.gridTemplateColumns,
-        containerRect.width,
-        styles.columnGap,
-        styles.fontSize,
-        styles.rootFontSize,
-      ) || [containerRect.width];
-    } else {
-      this.lanes = calculateLaneSizes(
-        styles.gridTemplateRows,
-        containerRect.height,
-        styles.rowGap,
-        styles.fontSize,
-        styles.rootFontSize,
-      ) || [containerRect.height];
-    }
+    // Calculate lane definitions
+    const template = this.isVertical ? styles.gridTemplateColumns : styles.gridTemplateRows;
+    const containerSize = this.isVertical ? containerRect.width : containerRect.height;
+    const mainGap = this.isVertical ? styles.columnGap : styles.rowGap;
 
-    // Initialize lane positions (heights for vertical, widths for horizontal)
-    this.laneHeights = new Array(this.lanes.length).fill(0);
+    let laneDefs = calculateLanes(
+      template,
+      containerSize,
+      mainGap,
+      styles.fontSize,
+      styles.rootFontSize,
+    );
+    if (!laneDefs || laneDefs.length === 0) {
+      laneDefs = [
+        {
+          min: containerSize,
+          max: containerSize,
+          size: containerSize,
+          autoFit: false,
+        },
+      ];
+    }
 
     // Get all direct children
     const items = Array.from(this.container.children).filter(
@@ -651,14 +678,38 @@ class GridLanesLayout {
       }
     }
 
-    // Place explicitly positioned items first
-    for (const { element, styles: itemStyles } of explicitItems) {
-      this.placeExplicitItem(element, itemStyles, styles);
-    }
+    // Line numbers and negative indices in explicit placements refer to the
+    // full template, before any empty auto-fit lane collapses.
+    this.originalLaneCount = laneDefs.length;
+    this.placeAll(laneDefs, explicitItems, autoItems, styles, null);
 
-    // Place auto-positioned items
-    for (const { element, styles: itemStyles } of autoItems) {
-      this.placeAutoItem(element, itemStyles, styles);
+    // `auto-fit` collapses repeated lanes that received no items (and no item
+    // spanning them); `auto-fill` keeps them. Re-run placement against the
+    // remaining lanes so they absorb the freed space and items are measured at
+    // their final width. Collapsing strictly reduces the lane count, so repeat
+    // only while it finds another empty lane — which at most happens once in
+    // practice, when the wider lanes change placement ordering.
+    if (laneDefs.some((lane) => lane.autoFit)) {
+      let laneMap = null;
+      let currentDefs = laneDefs;
+
+      for (;;) {
+        const collapsed = collapseEmptyAutoFitLanes(currentDefs, this.usedLanes);
+        // Nothing left to collapse, or every lane would disappear (empty grid).
+        if (collapsed.lanes.length === currentDefs.length || collapsed.lanes.length === 0) {
+          break;
+        }
+
+        currentDefs = collapsed.lanes;
+        sizeLanes(currentDefs, containerSize, mainGap);
+        // Compose mappings so explicit placements still resolve against the
+        // lanes that were kept.
+        laneMap = laneMap
+          ? laneMap.map((index) => (index === -1 ? -1 : collapsed.laneMap[index]))
+          : collapsed.laneMap;
+
+        this.placeAll(currentDefs, explicitItems, autoItems, styles, laneMap);
+      }
     }
 
     // Set container height
@@ -669,29 +720,44 @@ class GridLanesLayout {
     }
   }
 
-  placeExplicitItem(element, itemStyles, containerStyles) {
+  /**
+   * Lay every item out against the given lanes. Resets the per-lane state, so
+   * it can be called again after auto-fit collapse with the reduced lane set.
+   */
+  placeAll(laneDefs, explicitItems, autoItems, styles, laneMap) {
+    this.lanes = laneDefs.map((lane) => lane.size);
+    // Initialize lane positions (heights for vertical, widths for horizontal)
+    this.laneHeights = new Array(this.lanes.length).fill(0);
+    this.usedLanes = new Set();
+
+    // Place explicitly positioned items first
+    for (const { element, styles: itemStyles } of explicitItems) {
+      this.placeExplicitItem(element, itemStyles, styles, laneMap);
+    }
+
+    // Place auto-positioned items
+    for (const { element, styles: itemStyles } of autoItems) {
+      this.placeAutoItem(element, itemStyles, styles);
+    }
+  }
+
+  placeExplicitItem(element, itemStyles, containerStyles, laneMap = null) {
     const gap = this.isVertical ? containerStyles.columnGap : containerStyles.rowGap;
     const crossGap = this.isVertical ? containerStyles.rowGap : containerStyles.columnGap;
 
-    let laneIndex;
-    let span;
+    const startLine = this.isVertical ? itemStyles.columnStart : itemStyles.rowStart;
+    const span = this.isVertical ? itemStyles.columnSpan : itemStyles.rowSpan;
 
-    if (this.isVertical) {
-      // Handle negative indices
-      laneIndex = itemStyles.columnStart;
-      if (laneIndex < 0) {
-        laneIndex = this.lanes.length + laneIndex + 1;
-      }
-      laneIndex = Math.max(0, Math.min(laneIndex - 1, this.lanes.length - 1));
-      span = itemStyles.columnSpan;
-    } else {
-      laneIndex = itemStyles.rowStart;
-      if (laneIndex < 0) {
-        laneIndex = this.lanes.length + laneIndex + 1;
-      }
-      laneIndex = Math.max(0, Math.min(laneIndex - 1, this.lanes.length - 1));
-      span = itemStyles.rowSpan;
+    // Resolve against the full template first: explicit line numbers and
+    // negative indices refer to the template before auto-fit collapse.
+    let originalIndex = startLine < 0 ? this.originalLaneCount + startLine : startLine - 1;
+    originalIndex = Math.max(0, Math.min(originalIndex, this.originalLaneCount - 1));
+
+    let laneIndex = laneMap ? laneMap[originalIndex] : originalIndex;
+    if (laneIndex === undefined || laneIndex === -1) {
+      laneIndex = originalIndex;
     }
+    laneIndex = Math.max(0, Math.min(laneIndex, this.lanes.length - 1));
 
     // Calculate position
     let position = 0;
@@ -734,6 +800,7 @@ class GridLanesLayout {
     const newHeight = maxHeight + (maxHeight > 0 ? crossGap : 0) + itemSize;
 
     for (let i = laneIndex; i < endLane; i++) {
+      this.usedLanes.add(i);
       this.laneHeights[i] = newHeight;
     }
   }
@@ -801,6 +868,7 @@ class GridLanesLayout {
     const newHeight = bestHeight + (bestHeight > 0 ? crossGap : 0) + itemSize;
 
     for (let i = bestLane; i < endLane; i++) {
+      this.usedLanes.add(i);
       this.laneHeights[i] = newHeight;
     }
   }
