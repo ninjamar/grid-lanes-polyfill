@@ -472,14 +472,37 @@ function findElements(root = document.body) {
 }
 
 /**
+ * Add a container to the instance map if it is not already tracked.
+ */
+function addContainer(container, instances, options) {
+  if (!instances.has(container) && !container.hasAttribute(POLYFILL_ATTR)) {
+    instances.set(container, new GridLanesLayout(container, options));
+  }
+}
+
+/**
  * Process a subtree for grid-lanes containers
  */
 function processSubtree(root, instances, options) {
-  const containers = findElements(root);
-  for (const container of containers) {
-    if (!instances.has(container) && !container.hasAttribute(POLYFILL_ATTR)) {
-      instances.set(container, new GridLanesLayout(container, options));
-    }
+  // The marker custom property inherits, so an element added inside a container
+  // computes it as "1" too. It is content of that container (a list row being
+  // re-rendered, say), not a nested grid-lanes container — nested containers
+  // are not supported. The container's own observer handles the relayout.
+  if (root.closest(`[${POLYFILL_ATTR}]`) !== null) {
+    return;
+  }
+
+  // A subtree root can itself be a container (e.g. a grid-lanes element added
+  // after init), and findElements() only walks children — so check it here.
+  // If it is one, return: its descendants inherit the marker and are not
+  // separate containers.
+  if (hasGridLanesProperty(root)) {
+    addContainer(root, instances, options);
+    return;
+  }
+
+  for (const container of findElements(root)) {
+    addContainer(container, instances, options);
   }
 }
 
