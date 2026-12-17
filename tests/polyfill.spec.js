@@ -492,3 +492,99 @@ test("MutationObserver: dynamically added item is positioned", async ({ page }) 
   });
   expect(newItemLeft).toMatch(/^\d+(\.\d+)?px$/);
 });
+
+/**
+ * Test 13: content added inside a container is not mistaken for a container
+ */
+test("content added inside a container is not polyfilled as a container", async ({ page }) => {
+  await setupGrid(page, {
+    css: `
+      .g {
+        --grid-lanes-polyfill: 1;
+        display: grid-lanes;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        --grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 16px;
+        width: 600px;
+      }
+    `,
+    html: `
+      <div class="g">
+        <div class="card" id="card"><ul class="rows"></ul></div>
+        <div class="card"><p>static</p></div>
+      </div>
+    `,
+  });
+
+  // Mimic a framework patching a list inside a card: the new row has nested
+  // elements, all of which inherit --grid-lanes-polyfill from .g.
+  await page.evaluate(() => {
+    const li = document.createElement("li");
+    li.className = "row";
+    li.innerHTML = '<span class="label">load</span><span class="value">0.1</span>';
+    document.querySelector(".rows").appendChild(li);
+  });
+  await page.waitForTimeout(300);
+
+  const result = await page.evaluate(() => {
+    const inner = document.querySelector(".rows");
+    const row = inner.querySelector(".row");
+    return {
+      innerPolyfilled: inner.hasAttribute("data-grid-lanes-polyfilled"),
+      rowPolyfilled: row.hasAttribute("data-grid-lanes-polyfilled"),
+      nestedPolyfilled: inner.querySelectorAll("[data-grid-lanes-polyfilled]").length,
+      rowStyle: row.getAttribute("style"),
+      innerStyle: inner.getAttribute("style"),
+      cardPos: document.querySelector("#card").style.position,
+    };
+  });
+
+  expect(result.innerPolyfilled).toBe(false);
+  expect(result.rowPolyfilled).toBe(false);
+  expect(result.nestedPolyfilled).toBe(0);
+  expect(result.rowStyle ?? "").not.toContain("position");
+  expect(result.innerStyle ?? "").not.toContain("position");
+  // The card itself is still an item of the grid-lanes container.
+  expect(result.cardPos).toBe("absolute");
+});
+
+/**
+ * Test 14: a container added after init is initialised itself, not its children
+ */
+test("dynamically added container is polyfilled itself, not its children", async ({ page }) => {
+  await setupGrid(page, {
+    css: `
+      .g {
+        --grid-lanes-polyfill: 1;
+        display: grid-lanes;
+        grid-template-columns: repeat(2, 100px);
+        gap: 10px;
+        width: 220px;
+      }
+    `,
+    html: `<div class="spacer"></div>`,
+  });
+
+  await page.evaluate(() => {
+    const g = document.createElement("div");
+    g.className = "g";
+    g.innerHTML = '<div style="height:100px">1</div><div style="height:120px">2</div>';
+    document.body.appendChild(g);
+  });
+  await page.waitForTimeout(300);
+
+  const result = await page.evaluate(() => {
+    const g = document.querySelector(".g");
+    return {
+      containerPolyfilled: g.hasAttribute("data-grid-lanes-polyfilled"),
+      containerPos: g.style.position,
+      child1Pos: g.children[0].style.position,
+      child1Polyfilled: g.children[0].hasAttribute("data-grid-lanes-polyfilled"),
+    };
+  });
+
+  expect(result.containerPolyfilled).toBe(true);
+  expect(result.containerPos).toBe("relative");
+  expect(result.child1Pos).toBe("absolute");
+  expect(result.child1Polyfilled).toBe(false);
+});
