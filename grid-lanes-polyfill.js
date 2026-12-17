@@ -327,9 +327,16 @@ function getGridLanesStyles(element) {
     if (parsed !== null) tolerance = parsed;
   }
 
+  // A browser without `display: grid-lanes` may not resolve a template that
+  // contains `auto-fill` / `auto-fit` on the element; the docs therefore ask
+  // authors to mirror it in a custom property. Prefer it when present.
   return {
-    gridTemplateColumns: computed.getPropertyValue("grid-template-columns"),
-    gridTemplateRows: computed.getPropertyValue("grid-template-rows"),
+    gridTemplateColumns:
+      computed.getPropertyValue("--grid-template-columns").trim() ||
+      computed.getPropertyValue("grid-template-columns"),
+    gridTemplateRows:
+      computed.getPropertyValue("--grid-template-rows").trim() ||
+      computed.getPropertyValue("grid-template-rows"),
     columnGap: parseLengthToPixels(String(columnGap).split(" ")[0], 0, fontSize, rootFontSize) || 0,
     rowGap: parseLengthToPixels(String(rowGap).split(" ")[0], 0, fontSize, rootFontSize) || 0,
     fontSize,

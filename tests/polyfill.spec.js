@@ -492,3 +492,39 @@ test("MutationObserver: dynamically added item is positioned", async ({ page }) 
   });
   expect(newItemLeft).toMatch(/^\d+(\.\d+)?px$/);
 });
+
+/**
+ * Test 13: --grid-template-columns overrides the computed template
+ */
+test("--grid-template-columns is preferred over the computed value", async ({ page }) => {
+  await setupGrid(page, {
+    css: `
+      .g {
+        --grid-lanes-polyfill: 1;
+        display: grid-lanes;
+        grid-template-columns: repeat(5, 100px);
+        --grid-template-columns: repeat(2, 100px);
+        gap: 10px;
+        width: 500px;
+      }
+    `,
+    html: `
+      <div class="g">
+        <div style="height: 50px">1</div>
+        <div style="height: 60px">2</div>
+      </div>
+    `,
+  });
+
+  const items = await page.evaluate(() =>
+    Array.from(document.querySelectorAll(".g > div")).map((el) => ({
+      left: parseFloat(el.style.left),
+      width: parseFloat(el.style.width),
+    })),
+  );
+
+  // The custom property names two 100px lanes: items stand side by side at
+  // 0px and 110px, not across the five lanes the computed value would give.
+  expect(items.map((i) => i.left)).toEqual([0, 110]);
+  expect(items.map((i) => i.width)).toEqual([100, 100]);
+});
