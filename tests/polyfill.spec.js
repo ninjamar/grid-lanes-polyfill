@@ -492,3 +492,128 @@ test("MutationObserver: dynamically added item is positioned", async ({ page }) 
   });
   expect(newItemLeft).toMatch(/^\d+(\.\d+)?px$/);
 });
+
+/**
+ * Test 13: auto-fit collapses empty lanes
+ */
+test("auto-fit: empty lanes collapse so items fill the container", async ({ page }) => {
+  await setupGrid(page, {
+    css: `
+      .g {
+        --grid-lanes-polyfill: 1;
+        display: grid-lanes;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        --grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 16px;
+        width: 1208px;
+      }
+    `,
+    html: `
+      <div class="g">
+        <div style="height: 100px">1</div>
+        <div style="height: 200px">2</div>
+        <div style="height: 150px">3</div>
+      </div>
+    `,
+  });
+
+  const items = await page.evaluate(() =>
+    Array.from(document.querySelectorAll(".g > div")).map((el) => ({
+      left: parseFloat(el.style.left),
+      width: parseFloat(el.style.width),
+    })),
+  );
+
+  // auto-fill makes 5 lanes of 228.8px; auto-fit drops the two unused ones so
+  // the remaining three share the row: (1208 - 2 * 16) / 3 = 392px.
+  expect(items.map((i) => i.width)).toEqual([392, 392, 392]);
+  expect(items.map((i) => i.left)).toEqual([0, 408, 816]);
+
+  const minHeight = await page.evaluate(() =>
+    parseInt(document.querySelector(".g").style.minHeight),
+  );
+  expect(minHeight).toBe(200);
+});
+
+/**
+ * Test 14: auto-fill keeps empty lanes (regression guard)
+ */
+test("auto-fill: empty lanes are kept", async ({ page }) => {
+  await setupGrid(page, {
+    css: `
+      .g {
+        --grid-lanes-polyfill: 1;
+        display: grid-lanes;
+        grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+        --grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+        gap: 16px;
+        width: 1208px;
+      }
+    `,
+    html: `
+      <div class="g">
+        <div style="height: 100px">1</div>
+        <div style="height: 200px">2</div>
+        <div style="height: 150px">3</div>
+      </div>
+    `,
+  });
+
+  const items = await page.evaluate(() =>
+    Array.from(document.querySelectorAll(".g > div")).map((el) => ({
+      left: parseFloat(el.style.left),
+      width: parseFloat(el.style.width),
+    })),
+  );
+
+  // 5 lanes: (1208 - 4 * 16) / 5 = 228.8px each; the last two stay empty.
+  for (const item of items) {
+    expect(item.width).toBeCloseTo(228.8, 1);
+  }
+  expect(items[0].left).toBeCloseTo(0, 1);
+  expect(items[1].left).toBeCloseTo(244.8, 1);
+  expect(items[2].left).toBeCloseTo(489.6, 1);
+});
+
+/**
+ * Test 15: spanning items keep every lane they cover, and collapse keeps the
+ * remaining lanes' fr distribution
+ */
+test("auto-fit: a spanning item marks every covered lane as used", async ({ page }) => {
+  await setupGrid(page, {
+    css: `
+      .g {
+        --grid-lanes-polyfill: 1;
+        display: grid-lanes;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        --grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 0px;
+        width: 1000px;
+      }
+      .wide { grid-column: span 2; }
+    `,
+    html: `
+      <div class="g">
+        <div class="wide" style="height: 100px">1</div>
+        <div style="height: 200px">2</div>
+        <div style="height: 150px">3</div>
+      </div>
+    `,
+  });
+
+  const items = await page.evaluate(() =>
+    Array.from(document.querySelectorAll(".g > div")).map((el) => ({
+      left: parseFloat(el.style.left),
+      width: parseFloat(el.style.width),
+    })),
+  );
+
+  // 5 lanes of 200px at width 1000; the 3 items cover 4 lanes (2 + 1 + 1),
+  // so lane 5 collapses and the kept 4 lanes become 1000 / 4 = 250px.
+  expect(items[0].width).toBeCloseTo(500, 1);
+  expect(items[1].width).toBeCloseTo(250, 1);
+  expect(items[2].width).toBeCloseTo(250, 1);
+  expect(items[0].left).toBeCloseTo(0, 1);
+  expect(items[1].left).toBeCloseTo(500, 1);
+  expect(items[2].left).toBeCloseTo(750, 1);
+});
